@@ -1,4 +1,6 @@
-# OpenRGB-SRGB-QMK-Plugin
+# OpenRGB SignalRGB QMK Plugin
+
+English | [简体中文](README.zh-CN.md)
 
 An OpenRGB plugin that detects keyboards flashed with **SignalRGB QMK firmware** and adds them to OpenRGB as normal, per-key controllable devices.
 
@@ -51,7 +53,7 @@ The firmware tells the plugin how many LEDs there are, but not which key each LE
 Layouts live in the layouts folder:
 
 - Windows: `%APPDATA%\OpenRGB\plugins\settings\SignalRGBQMK\layouts`
-- Linux: `~/.config/OpenRGB/plugins/settings/SignalRGBQMK/layouts`
+- Linux and macOS: `~/.config/OpenRGB/plugins/settings/SignalRGBQMK/layouts`
 
 The plugin page has an **Open Layouts Folder** button. After adding files, click **Rescan Keyboards**.
 
@@ -61,7 +63,7 @@ When a keyboard has no layout in the folder, the plugin looks for its script in 
 
 The first search reads every script in the repository to learn their VID/PIDs (about 10 seconds). The result is cached in `repo_index.json` next to the layouts folder, so later searches only download scripts that changed. If the repository has no script for a keyboard, the plugin doesn't search for it again until OpenRGB restarts. Set `download_missing_layouts` to `false` to turn downloading off.
 
-Windows uses WinHTTP. Linux uses the `curl` command.
+Windows uses WinHTTP. Linux, macOS and Flatpak use the system libcurl, or the `curl` command if libcurl isn't found.
 
 ### Option 1: use SignalRGB's plugin for your keyboard
 
@@ -135,12 +137,24 @@ cmake --build build --config Release
 
 On Windows, add `-G "Visual Studio 17 2022" -A x64`. The plugin uses the `hidapi-hotplug.dll` that ships with OpenRGB.
 
-Packages: `cmake -DCMAKE_INSTALL_PREFIX=/usr ...`, build, then `cpack -G DEB` or `cpack -G RPM` in the build folder. The Flatpak extension is built from [flatpak/org.openrgb.OpenRGB.Plugin.SignalRGBQMK.yml](flatpak/org.openrgb.OpenRGB.Plugin.SignalRGBQMK.yml); see the commands at the top of that file. [.github/workflows/plugin-builds.yml](.github/workflows/plugin-builds.yml) builds every package.
+Packages: `cmake -DCMAKE_INSTALL_PREFIX=/usr ...`, build, then `cpack -G DEB` or `cpack -G RPM` in the build folder. The Flatpak extension is built from [flatpak/org.openrgb.OpenRGB.Plugin.SignalRGBQMK.yml](flatpak/org.openrgb.OpenRGB.Plugin.SignalRGBQMK.yml).
+
+[scripts/](scripts/) has one build script per package type (`build-windows.ps1`, `build-deb.sh`, `build-rpm.sh`, `build-flatpak.sh`, `build-macos.sh`). Both CI pipelines call them, and you can run them yourself; each script's header says where to run it.
 
 Add `-DSIGNALRGB_QMK_BUILD_TESTS=ON` to also build:
 
 - `SignalRGBQMKLayoutTests`: layout parser tests. Pass a folder to check your own layout files: `SignalRGBQMKLayoutTests path/to/layouts`.
 - `SignalRGBQMKProbe`: lists connected QMK keyboards and whether they run SignalRGB firmware. It only sends read-only queries.
+
+## Continuous integration
+
+| | GitHub Actions ([plugin-builds.yml](.github/workflows/plugin-builds.yml)) | GitLab CI ([.gitlab-ci.yml](.gitlab-ci.yml)) |
+|---|---|---|
+| Release | Publishing a release builds everything and attaches the files to it | Pushing a tag builds everything, uploads the files to the package registry and creates the release |
+| Pull / merge request | Builds everything | Builds everything |
+| Manual | **Actions → Run workflow** | **Build → Pipelines → Run pipeline** |
+
+GitLab's macOS runners need a Premium or Ultimate plan, so the macOS jobs there are manual unless the CI/CD variable `MACOS_RUNNERS` is `true`. Both macOS packages are built on Apple Silicon there; the Intel one is cross-compiled and its tests are skipped. On GitLab, create releases by pushing a tag (not by creating the release in the web UI, which would clash with the release the pipeline creates). macOS jobs that didn't run add no files to the release.
 
 ## Troubleshooting
 
