@@ -1,0 +1,347 @@
+name: OpenRGB SignalRGB QMK plugin builds
+
+on:
+  release:
+    types: [published]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BUILD_TYPE: Release
+  ASSET_PREFIX: OpenRGB-SRGB-QMK-Plugin-API5
+  # Release tag (e.g. v1.0.1) used as the package version; empty otherwise
+  RELEASE_TAG: ${{ github.event.release.tag_name }}
+
+jobs:
+  #---------------------------------------------------------#
+  # Windows: 64-bit and 32-bit DLLs                         #
+  #---------------------------------------------------------#
+  windows:
+    name: Windows ${{ matrix.arch }}
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, cmake_arch: x64 }
+          - { arch: x86, cmake_arch: Win32 }
+    env:
+      ASSET_NAME: OpenRGB-SRGB-QMK-Plugin-API5-Windows-${{ matrix.arch }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Qt 6.8.3 (64-bit)
+        if: matrix.arch == 'x64'
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.8.3
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+
+      # Qt doesn't publish 32-bit MSVC builds of Qt 6; use OpenRGB's
+      - name: Install Qt 6.8.3 (32-bit)
+        if: matrix.arch == 'x86'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest "https://gitlab.com/OpenRGBDevelopers/OpenRGB-Qt-Packages/-/raw/master/qt-6.8.3-base-tools-core5compat-msvc2022.7z" -OutFile qt-x86.7z
+          & 7z x qt-x86.7z -oC:\Qt\6.8.3 -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Extracting Qt failed" }
+          "QT_ROOT_DIR=C:\Qt\6.8.3\msvc2022" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build and test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & cmake -S . -B build -A "${{ matrix.cmake_arch }}" "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" -DSIGNALRGB_QMK_BUILD_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { throw "CMake configuration failed" }
+          & cmake --build build --config $env:BUILD_TYPE --parallel
+          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+          & ctest --test-dir build -C $env:BUILD_TYPE --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packageDirectory = "package/$env:ASSET_NAME"
+          New-Item -ItemType Directory -Force $packageDirectory, dist | Out-Null
+          Copy-Item "build/$env:BUILD_TYPE/AnOpenRGBSignalRGBQMKPlugin.dll", LICENSE, README.md $packageDirectory
+          Compress-Archive -Path "$packageDirectory/*" -DestinationPath "dist/$env:ASSET_NAME.zip" -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET_NAME }}
+          path: dist/*
+          if-no-files-found: error
+
+  #---------------------------------------------------------#
+  # Debian .deb packages (Bookworm and Trixie). The         #
+  # Bookworm amd64 build also gives the plain Linux .so.    #
+  #---------------------------------------------------------#
+  debian:
+    name: Debian ${{ matrix.distro }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: bookworm, arch: amd64, platform: linux/amd64,  runner: ubuntu-24.04,     so: true }
+          - { distro: bookworm, arch: arm64, platform: linux/arm64,  runner: ubuntu-24.04-arm }
+          - { distro: bookworm, arch: i386,  platform: linux/386,    runner: ubuntu-24.04 }
+          - { distro: bookworm, arch: armhf, platform: linux/arm/v7, runner: ubuntu-24.04,     emulate: true }
+          - { distro: trixie,   arch: amd64, platform: linux/amd64,  runner: ubuntu-24.04 }
+          - { distro: trixie,   arch: arm64, platform: linux/arm64,  runner: ubuntu-24.04-arm }
+          - { distro: trixie,   arch: i386,  platform: linux/386,    runner: ubuntu-24.04 }
+          - { distro: trixie,   arch: armhf, platform: linux/arm/v7, runner: ubuntu-24.04,     emulate: true }
+    env:
+      DEB_NAME: OpenRGB-SRGB-QMK-Plugin-API5-Debian-${{ matrix.distro }}-${{ matrix.arch }}
+      SO_NAME: ${{ matrix.so && 'OpenRGB-SRGB-QMK-Plugin-API5-Linux-amd64' || '' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Enable ARM emulation
+        if: matrix.emulate
+        run: docker run --privileged --rm tonistiigi/binfmt --install arm
+
+      - name: Build, test and package
+        env:
+          TARGET_PLATFORM: ${{ matrix.platform }}
+          DISTRO: ${{ matrix.distro }}
+        run: |
+          set -euo pipefail
+          docker run --rm --platform "$TARGET_PLATFORM" \
+            -e BUILD_TYPE -e RELEASE_TAG -e DEB_NAME -e SO_NAME \
+            -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+            -e DEBIAN_FRONTEND=noninteractive \
+            -v "${GITHUB_WORKSPACE}:/work" -w /work \
+            "debian:$DISTRO" \
+            bash -lc '
+              set -euo pipefail
+              apt-get update
+              apt-get install -y --no-install-recommends build-essential ca-certificates cmake dpkg-dev file pkg-config qt6-base-dev libgl1-mesa-dev libhidapi-dev
+              version="$(echo "${RELEASE_TAG:-}" | sed -E "s/^[vV]//")"
+              if ! echo "$version" | grep -Eq "^[0-9][0-9A-Za-z.+~]*$"; then version=""; fi
+              cmake -S . -B build -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DCMAKE_INSTALL_PREFIX=/usr -DSIGNALRGB_QMK_BUILD_TESTS=ON ${version:+-DSIGNALRGB_QMK_PACKAGE_VERSION=$version}
+              cmake --build build --parallel "$(nproc)"
+              ctest --test-dir build --output-on-failure
+              (cd build && cpack -G DEB)
+              mkdir -p dist
+              mv build/*.deb "dist/$DEB_NAME.deb"
+              dpkg-deb --info "dist/$DEB_NAME.deb"
+              dpkg-deb --contents "dist/$DEB_NAME.deb"
+              if [ -n "$SO_NAME" ]; then
+                mkdir -p "package/$SO_NAME"
+                cp build/AnOpenRGBSignalRGBQMKPlugin.so LICENSE README.md "package/$SO_NAME/"
+                tar -C "package/$SO_NAME" -czf "dist/$SO_NAME.tar.gz" .
+              fi
+              chown -R "$HOST_UID:$HOST_GID" build dist package 2>/dev/null || chown -R "$HOST_UID:$HOST_GID" build dist
+            '
+
+      - name: Upload .deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.DEB_NAME }}
+          path: dist/${{ env.DEB_NAME }}.deb
+          if-no-files-found: error
+
+      - name: Upload .so
+        if: matrix.so
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.SO_NAME }}
+          path: dist/${{ env.SO_NAME }}.tar.gz
+          if-no-files-found: error
+
+  #---------------------------------------------------------#
+  # Fedora .rpm                                             #
+  #---------------------------------------------------------#
+  fedora:
+    name: Fedora 44 x86_64
+    runs-on: ubuntu-24.04
+    env:
+      ASSET_NAME: OpenRGB-SRGB-QMK-Plugin-API5-Fedora-44-x86_64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build, test and package
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -e BUILD_TYPE -e RELEASE_TAG -e ASSET_NAME \
+            -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+            -v "${GITHUB_WORKSPACE}:/work" -w /work \
+            fedora:44 \
+            bash -lc '
+              set -euo pipefail
+              dnf install -y gcc-c++ cmake make pkgconf-pkg-config qt6-qtbase-devel hidapi-devel rpm-build
+              version="$(echo "${RELEASE_TAG:-}" | sed -E "s/^[vV]//")"
+              if ! echo "$version" | grep -Eq "^[0-9][0-9A-Za-z.+~]*$"; then version=""; fi
+              cmake -S . -B build -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DCMAKE_INSTALL_PREFIX=/usr -DSIGNALRGB_QMK_BUILD_TESTS=ON ${version:+-DSIGNALRGB_QMK_PACKAGE_VERSION=$version}
+              cmake --build build --parallel "$(nproc)"
+              ctest --test-dir build --output-on-failure
+              (cd build && cpack -G RPM)
+              mkdir -p dist
+              mv build/*.rpm "dist/$ASSET_NAME.rpm"
+              rpm -qip "dist/$ASSET_NAME.rpm"
+              rpm -qlp "dist/$ASSET_NAME.rpm"
+              rpm -qRp "dist/$ASSET_NAME.rpm"
+              chown -R "$HOST_UID:$HOST_GID" build dist
+            '
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET_NAME }}
+          path: dist/${{ env.ASSET_NAME }}.rpm
+          if-no-files-found: error
+
+  #---------------------------------------------------------#
+  # Flatpak extension for Flathub's org.openrgb.OpenRGB     #
+  #---------------------------------------------------------#
+  flatpak:
+    name: Flatpak ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.10
+      options: --privileged
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64,  runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    env:
+      ASSET_NAME: OpenRGB-SRGB-QMK-Plugin-API5-Flatpak-${{ matrix.arch }}
+      EXTENSION_ID: org.openrgb.OpenRGB.Plugin.SignalRGBQMK
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build extension
+        run: |
+          set -euo pipefail
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse --force-clean \
+            --arch=${{ matrix.arch }} --repo=repo build-flatpak "flatpak/$EXTENSION_ID.yml"
+          ls -la build-flatpak/files
+          mkdir -p dist
+          flatpak build-bundle --runtime --arch=${{ matrix.arch }} repo "dist/$ASSET_NAME.flatpak" "$EXTENSION_ID" 5
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET_NAME }}
+          path: dist/${{ env.ASSET_NAME }}.flatpak
+          if-no-files-found: error
+
+  #---------------------------------------------------------#
+  # macOS: Intel and Apple Silicon                          #
+  #---------------------------------------------------------#
+  macos:
+    name: macOS ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Intel,         runner: macos-15-intel, arch: x86_64 }
+          - { name: AppleSilicon,  runner: macos-15,       arch: arm64 }
+    env:
+      ASSET_NAME: OpenRGB-SRGB-QMK-Plugin-API5-MacOS-${{ matrix.name }}
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Qt 6.8.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.8.3
+          host: mac
+          target: desktop
+          arch: clang_64
+          cache: true
+
+      # OpenRGB.app doesn't share its hidapi with plugins; link it in
+      - name: Build static hidapi
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch hidapi-0.15.0 https://github.com/libusb/hidapi.git hidapi-src
+          cmake -S hidapi-src -B hidapi-build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DCMAKE_INSTALL_PREFIX="$PWD/hidapi-install"
+          cmake --build hidapi-build --parallel
+          cmake --install hidapi-build
+
+      - name: Build and test
+        run: |
+          set -euo pipefail
+          cmake -S . -B build -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} \
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR;$PWD/hidapi-install" -DSIGNALRGB_QMK_BUILD_TESTS=ON
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+          codesign --force --sign - build/AnOpenRGBSignalRGBQMKPlugin.dylib
+          otool -L build/AnOpenRGBSignalRGBQMKPlugin.dylib
+          lipo -info build/AnOpenRGBSignalRGBQMKPlugin.dylib
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p "package/$ASSET_NAME" dist
+          cp build/AnOpenRGBSignalRGBQMKPlugin.dylib LICENSE README.md "package/$ASSET_NAME/"
+          (cd "package/$ASSET_NAME" && zip -r "../../dist/$ASSET_NAME.zip" .)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET_NAME }}
+          path: dist/${{ env.ASSET_NAME }}.zip
+          if-no-files-found: error
+
+  #---------------------------------------------------------#
+  # Attach everything to the release once all builds pass  #
+  #---------------------------------------------------------#
+  release:
+    name: Attach builds to release
+    if: github.event_name == 'release'
+    needs: [windows, debian, fedora, flatpak, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download builds
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la dist
+          gh release upload "${{ github.event.release.tag_name }}" dist/* --clobber --repo "${{ github.repository }}"

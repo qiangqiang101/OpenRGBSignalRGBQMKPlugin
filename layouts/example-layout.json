@@ -1,0 +1,14 @@
+{
+    "name": "Example 4-Key Macropad",
+    "vendor": "Example",
+    "variant": "default",
+    "vid": "0xFEED",
+    "pid": "0x0000",
+    "keys": [
+        { "led": 0, "name": "Key 1",     "x": 0, "y": 0 },
+        { "led": 1, "name": "Key 2",     "x": 1, "y": 0 },
+        { "led": 3, "name": "Key 3",     "x": 0, "y": 1 },
+        { "led": 2, "name": "Key 4",     "x": 1, "y": 1 },
+        { "led": 4, "name": "Underglow", "x": 2, "y": 0 }
+    ]
+}

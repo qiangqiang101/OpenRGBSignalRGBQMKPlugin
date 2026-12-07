@@ -1,0 +1,11 @@
+{
+    "Id" : "org.openrgb.openrgbsignalrgbqmkplugin",
+    "Name" : "SignalRGB QMK Keyboards",
+    "VendorId" : "openrgb",
+    "Version" : 1,
+    "VersionStr" : "1.0.0",
+    "Url" : "https://github.com/qiangqiang101/OpenRGB-SRGB-QMK-Plugin",
+    "Commit" : "unknown",
+    "Description" : "Detects keyboards running SignalRGB QMK firmware and adds them as OpenRGB devices",
+    "OpenRGBPluginAPIVersion" : 5
+}

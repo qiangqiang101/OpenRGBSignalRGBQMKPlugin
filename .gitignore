@@ -1,0 +1,8 @@
+build/
+package/
+dist/
+.vs/
+CMakeUserPresets.json
+build-flatpak/
+repo/
+.flatpak-builder/

@@ -1,0 +1,58 @@
+# Flatpak extension for the Flathub OpenRGB app (org.openrgb.OpenRGB).
+# OpenRGB mounts org.openrgb.OpenRGB.Plugin.* extensions of branch 5
+# (plugin API 5) under /app/lib/openrgb/plugins/<name> and scans that
+# folder recursively.
+#
+# Build (from the repository root):
+#   flatpak-builder --user --install-deps-from=flathub --repo=repo build-flatpak flatpak/org.openrgb.OpenRGB.Plugin.SignalRGBQMK.yml
+#   flatpak build-bundle --runtime repo SignalRGBQMK.flatpak org.openrgb.OpenRGB.Plugin.SignalRGBQMK 5
+
+id: org.openrgb.OpenRGB.Plugin.SignalRGBQMK
+runtime: org.openrgb.OpenRGB
+runtime-version: stable
+sdk: org.kde.Sdk//6.10
+build-extension: true
+branch: '5'
+separate-locales: false
+appstream-compose: false
+
+build-options:
+  prefix: /app/lib/openrgb/plugins/SignalRGBQMK
+  env:
+    PKG_CONFIG_PATH: /app/lib/openrgb/plugins/SignalRGBQMK/lib/pkgconfig
+
+cleanup:
+  - /include
+  - /lib/cmake
+  - /lib/pkgconfig
+  - /share
+  # Development symlink; OpenRGB would try to load any *.so as a plugin
+  - /lib/*.so
+
+modules:
+  - name: hidapi
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DHIDAPI_WITH_LIBUSB=OFF
+    sources:
+      - type: git
+        url: https://github.com/libusb/hidapi.git
+        tag: hidapi-0.15.0
+
+  - name: signalrgb-qmk-plugin
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DSIGNALRGB_QMK_PLUGIN_INSTALL_DIR=.
+      - -DCMAKE_INSTALL_RPATH=$ORIGIN/lib
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - build
+          - build-flatpak
+          - repo
+          - .flatpak-builder
+          - dist
+          - package
